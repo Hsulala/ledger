@@ -81,11 +81,11 @@ export async function callModel({ env, fetchImpl = fetch, files }) {
     if (f.mime === 'application/pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: toBase64(f.bytes) } });
     else content.push({ type: 'image', source: { type: 'base64', media_type: f.mime, data: toBase64(f.bytes) } });
   }
-  content.push({ type: 'text', text: '請讀取這份單據，呼叫 record_document 記錄。' });
+  content.push({ type: 'text', text: '請讀取這份單據，並一定要呼叫 record_document 記錄結果。' });
   const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model, max_tokens: 8000, system: SYSTEM_PROMPT, tools: [TOOL], tool_choice: { type: 'tool', name: TOOL.name }, messages: [{ role: 'user', content }] }),
+    body: JSON.stringify({ model, max_tokens: 8000, system: SYSTEM_PROMPT, tools: [TOOL], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content }] }),
   });
   if (!res.ok) {
     // 把 Anthropic 回的錯誤類型與訊息（不含任何金鑰）記到日誌，並依原因給管理者看得懂的提示

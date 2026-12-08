@@ -92,7 +92,7 @@ test('判讀：建立草稿、金額由程式加總、標黃與提醒、手寫�
 
   const call0 = fetchImpl.calls[0];
   assert.equal(call0.headers['x-api-key'], 'test-key');
-  assert.equal(call0.body.tool_choice.name, 'record_document');
+  assert.deepEqual(call0.body.tool_choice, { type: 'auto' }); // 新模型不支援強制指定工具
   assert.equal(call0.body.messages[0].content[0].type, 'image');
   assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM ai_usage WHERE purpose = 'recognize'").get().n, 1);
   assert.equal(env.DB.raw.prepare("SELECT status FROM extractions").get().status, 'built');
