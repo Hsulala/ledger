@@ -87,7 +87,20 @@ export async function callModel({ env, fetchImpl = fetch, files }) {
     headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({ model, max_tokens: 8000, system: SYSTEM_PROMPT, tools: [TOOL], tool_choice: { type: 'tool', name: TOOL.name }, messages: [{ role: 'user', content }] }),
   });
-  if (!res.ok) throw new HttpError(502, res.status === 429 ? 'AI 目前忙碌，請稍後再試' : 'AI 判讀失敗，請稍後再試', { upstream: res.status });
+  if (!res.ok) {
+    // 把 Anthropic 回的錯誤類型與訊息（不含任何金鑰）記到日誌，並依原因給管理者看得懂的提示
+    let detail = '';
+    try { const e = await res.json(); detail = `${e?.error?.type ?? ''}: ${e?.error?.message ?? ''}`.slice(0, 300); } catch { /* 沒有 JSON 內容 */ }
+    console.error('AI 呼叫失敗', res.status, detail);
+    const low = /credit balance|billing/i.test(detail);
+    const message = res.status === 429 ? 'AI 目前忙碌，請稍後再試'
+      : low ? 'AI 帳戶額度不足，請管理者到 Anthropic Console 儲值'
+      : res.status === 401 || res.status === 403 ? 'AI 金鑰無效或沒有權限，請管理者確認 ANTHROPIC_API_KEY'
+      : res.status === 404 ? 'AI 模型名稱不存在，請管理者確認 AI_MODEL 設定'
+      : res.status === 413 ? '照片太大，請縮小後再上傳（單張不超過 5 MB）'
+      : 'AI 判讀失敗，請稍後再試';
+    throw new HttpError(502, message, { upstream: res.status });
+  }
   const data = await res.json();
   const block = (data.content ?? []).find((b) => b.type === 'tool_use' && b.name === TOOL.name);
   if (!block || typeof block.input !== 'object') throw new HttpError(502, 'AI 沒有回傳可用的結果');

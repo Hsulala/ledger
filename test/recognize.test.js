@@ -172,3 +172,21 @@ test('確認入帳後記下人工確認的品名對照；訂單與沒對應商�
   assert.equal(rows.length, 1);
   assert.deepEqual({ ...rows[0] }, { raw_name: '辣鳳', product_id: a.product, vendor_id: a.vendor });
 });
+
+test('AI 呼叫被拒時依原因顯示具體提示', async () => {
+  const cases = [
+    [400, { error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }, /額度不足/],
+    [401, { error: { type: 'authentication_error', message: 'invalid x-api-key' } }, /金鑰無效/],
+    [404, { error: { type: 'not_found_error', message: 'model: x' } }, /模型名稱/],
+    [413, { error: { type: 'request_too_large', message: 'too big' } }, /照片太大/],
+    [500, { error: { type: 'api_error', message: 'oops' } }, /AI 判讀失敗/],
+  ];
+  for (const [status, body, re] of cases) {
+    const { env, a, co, upload } = await setup();
+    env.FETCH_IMPL = async () => Response.json(body, { status });
+    const [fid] = await upload(7);
+    const res = await call(env, 'POST', `/api/c/${co}/recognize`, { cookie: a.cookie, body: { file_ids: [fid] } });
+    assert.equal(res.status, 502, String(status));
+    assert.match(res.data.error, re, String(status));
+  }
+});
