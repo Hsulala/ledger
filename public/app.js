@@ -369,24 +369,34 @@ async function docView(kind, id, query) {
   };
 
   function recalc() { totalEl.textContent = money(items.reduce((s, i) => s + (Number.isInteger(i.amount) ? i.amount : 0), 0)); }
+  // 選填欄位依店家設定顯示（設定 → 品項欄位）；品名與金額一定顯示。隱藏欄位的標黃會一併清掉，避免看不到卻擋住入帳
+  const colCfg = state.me.item_columns?.[kind] ?? {};
+  const colShown = (key) => colCfg[key]?.show !== false;
+  const colLabel = (key, fallback) => colCfg[key]?.label || fallback;
+  const FLAG_OF = { unit_price: 'unit_price_x100' };
+  for (const key of Object.keys(colCfg)) if (!colShown(key)) for (const it of items) delete it.flagsObj[FLAG_OF[key] ?? key];
+  const optionalCols = isPurchase ? ['spec', 'cases', 'packs', 'unit', 'unit_price'] : ['spec', 'qty', 'unit', 'unit_price'];
+  const optionalCells = (it) => ({
+    spec: () => h('td', { class: 'w-spec' }, input({ get: () => it.spec, set: (v) => { it.spec = v; }, flagKey: 'spec', flagStore: it.flagsObj })),
+    cases: () => h('td', { class: 'w-num' }, input({ get: () => it.cases, set: (v) => { it.cases = toInt(v); }, flagKey: 'cases', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
+    packs: () => h('td', { class: 'w-num' }, input({ get: () => it.packs, set: (v) => { it.packs = toInt(v); }, flagKey: 'packs', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
+    qty: () => h('td', { class: 'w-num' }, input({ get: () => it.qty, set: (v) => { it.qty = toInt(v); }, flagKey: 'qty', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
+    unit: () => h('td', { class: 'w-num' }, input({ get: () => it.unit, set: (v) => { it.unit = v; }, flagKey: 'unit', flagStore: it.flagsObj })),
+    unit_price: () => h('td', { class: 'w-num' }, input({ get: () => yuan(it.unit_price_x100), set: (v) => { it.unit_price_x100 = toX100(v); }, flagKey: 'unit_price_x100', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
+  });
   function itemRow(it, index) {
     const cell = (cls, el) => h('td', { class: cls }, el);
-    const num = (key, parse) => cell('w-num', input({ get: () => it[key], set: (v) => { it[key] = parse(v); }, flagKey: key, flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' }));
     const productSel = picker('products', { value: it.product_id, disabled: readonly, className: 'w-name', placeholder: '（未對應商品）', onpick: (id) => { it.product_id = id; delete it.flagsObj.product_id; productSel.classList.remove('flag'); } });
     if (it.flagsObj.product_id && !readonly) productSel.classList.add('flag');
     const lineSel = h('select', { disabled: readonly }, Object.entries(LINES).map(([v, t]) => h('option', { value: v, selected: v === it.line_type }, t)));
     lineSel.addEventListener('change', () => { it.line_type = lineSel.value; });
+    const cells = optionalCells(it);
     return h('tr', {},
       cell('', lineSel),
       cell('w-name', input({ get: () => it.raw_name, set: (v) => { it.raw_name = v; }, flagKey: 'raw_name', flagStore: it.flagsObj })),
       cell('', productSel),
-      cell('w-spec', input({ get: () => it.spec, set: (v) => { it.spec = v; }, flagKey: 'spec', flagStore: it.flagsObj, placeholder: '單上沒寫可留空' })),
-      ...(isPurchase
-        ? [num('cases', toInt), num('packs', toInt)]
-        : [num('qty', toInt)]),
-      cell('w-num', input({ get: () => it.unit, set: (v) => { it.unit = v; }, flagKey: 'unit', flagStore: it.flagsObj })),
-      cell('w-num', input({ get: () => yuan(it.unit_price_x100), set: (v) => { it.unit_price_x100 = toX100(v); }, flagKey: 'unit_price_x100', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
-      num('amount', toInt),
+      ...optionalCols.filter(colShown).map((key) => cells[key]()),
+      cell('w-num', input({ get: () => it.amount, set: (v) => { it.amount = toInt(v); }, flagKey: 'amount', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
       cell('', readonly ? null : h('button', { class: 'btn small ghost', onclick: () => { items.splice(index, 1); drawItems(); } }, '刪除')));
   }
   function drawItems() { itemsBody.replaceChildren(...items.map(itemRow)); recalc(); }
@@ -496,9 +506,7 @@ async function docView(kind, id, query) {
        h('button', { class: 'btn primary', onclick: () => { if (anyFlag()) notice.replaceChildren(h('div', { class: 'notice warn' }, '還有標黃的欄位，請修正，或按「這些都沒錯」。')); else finish(); } }, '確認入帳')];
 
   function render() {
-    const head = isPurchase
-      ? ['類型', '品名（單上寫法）', '對應商品', '規格', '箱數', '包數', '單位', '單價（元）', '金額（元）', '']
-      : ['類型', '品名（單上寫法）', '對應商品', '規格', '數量', '單位', '單價（元）', '金額（元）', ''];
+    const head = ['類型', '品名（單上寫法）', '對應商品', ...optionalCols.filter(colShown).map((key) => colLabel(key, key)), '金額（元）', ''];
     const form2 = h('div', {},
       readonly ? h('div', { class: 'notice' }, '這張單已確認入帳，不能再修改。') : null,
       !readonly && (form.note ?? '').startsWith('【判讀提醒】') ? h('div', { class: 'notice warn' }, 'AI 讀完這張單據，請對照左邊照片檢查標黃的欄位。', h('br'), form.note) : null,
@@ -653,6 +661,25 @@ async function settingsView(tab = 'companies') {
       const save = async (color) => { try { await api('PATCH', '/api/store/theme', { theme_color: color }); state.me.store.theme_color = color; applyTheme(color); msg.replaceChildren(h('div', { class: 'notice' }, color ? '已更新主題色。' : '已還原預設色。')); } catch (e) { msg.replaceChildren(h('div', { class: 'notice err' }, e.message)); } };
       return h('div', { class: 'bar', style: 'margin:0' }, picker, h('button', { class: 'btn', onclick: () => save(picker.value.toLowerCase()) }, '套用'), h('button', { class: 'btn ghost', onclick: () => save(null) }, '還原預設'));
     })()) : null;
+  // 品項欄位：選填欄位要不要顯示、叫什麼名稱（品名與金額一定顯示）。只是畫面調整，已讀到的資料不會刪掉
+  const columnsBox = owner ? (() => {
+    const draftCols = JSON.parse(JSON.stringify(state.me.item_columns ?? {}));
+    const KIND_TITLE = { purchase: '進貨單品項', order: '訂單品項' };
+    const group = (kind) => h('div', { style: 'margin-bottom:12px' }, h('strong', {}, KIND_TITLE[kind]),
+      ...Object.entries(draftCols[kind] ?? {}).map(([key, c]) => {
+        const box = h('input', { type: 'checkbox', checked: c.show });
+        box.addEventListener('change', () => { c.show = box.checked; });
+        const name = h('input', { value: c.label, style: 'max-width:160px;margin-left:8px', maxlength: 10 });
+        name.addEventListener('input', () => { c.label = name.value; });
+        return h('label', { class: 'bar', style: 'margin:4px 0;align-items:center;flex-wrap:nowrap' }, box, '顯示', name);
+      }));
+    return h('div', { class: 'card', style: 'margin-top:24px;max-width:520px' }, h('h2', { style: 'margin-top:0' }, '品項欄位'),
+      h('p', { class: 'muted' }, '不是每家廠商的單都有箱數、包數、規格這些，不需要的就取消勾選，畫面會更簡潔；欄位名稱也可以改成你們習慣的叫法。品名與金額一定會顯示。'),
+      group('purchase'), group('order'),
+      h('button', { class: 'btn primary', onclick: async () => {
+        try { const r = await api('PUT', '/api/store/item-columns', draftCols); state.me.item_columns = r.item_columns; msg.replaceChildren(h('div', { class: 'notice' }, '已儲存。下次開單據就會照新的欄位顯示。')); } catch (e) { msg.replaceChildren(h('div', { class: 'notice err' }, e.message)); }
+      } }, '儲存'));
+  })() : null;
   mount(shell('settings', h('h1', {}, '設定'), tabs, msg,
     searchBar,
     h('table', {}, h('thead', {}, h('tr', {}, [...cfg.cols.map(([, t]) => h('th', {}, t)), h('th', {}, '狀態')])), tbody),
@@ -660,7 +687,7 @@ async function settingsView(tab = 'companies') {
       h('p', {}, h('button', { class: 'btn primary', onclick: async () => {
         try { await api('POST', `/api/master/${tab}`, draft); if (tab === 'companies') { state.me = await api('GET', '/api/me'); pickCompany(); } await loadMasters(); route(); } catch (e) { msg.replaceChildren(h('div', { class: 'notice err' }, e.message + (e.data?.fields ? `（${Object.values(e.data.fields).join('、')}）` : ''))); }
       } }, '新增'))) : h('p', { class: 'muted' }, '只有負責人可以新增或修改設定。'),
-    themeBox));
+    columnsBox, themeBox));
 }
 
 // ---------- 路由 ----------

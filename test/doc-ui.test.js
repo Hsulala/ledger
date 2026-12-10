@@ -58,3 +58,16 @@ test('草稿可以改買方公司，照片跟著搬；已入帳的不能搬', as
   const bad = await call(env, 'POST', `/api/c/${c2}/purchases/${res.data.id}/company`, { cookie: a.cookie, body: { company_id: 'nope' } });
   assert.equal(bad.status, 400);
 });
+
+test('品項欄位設定：預設全顯示；負責人可隱藏與改名；名稱留空用預設；寫入後 /api/me 帶回', async () => {
+  const { env, a } = await setup();
+  const me = (await call(env, 'GET', '/api/me', { cookie: a.cookie })).data;
+  assert.equal(me.item_columns.purchase.cases.show, true);
+  assert.equal(me.item_columns.purchase.packs.label, '包數');
+  const put = await call(env, 'PUT', '/api/store/item-columns', { cookie: a.cookie, body: { purchase: { cases: { show: false, label: '箱' }, packs: { show: true, label: '' } } } });
+  assert.equal(put.status, 200);
+  const again = (await call(env, 'GET', '/api/me', { cookie: a.cookie })).data.item_columns;
+  assert.deepEqual(again.purchase.cases, { show: false, label: '箱' });
+  assert.equal(again.purchase.packs.label, '包數');
+  assert.equal(again.order.qty.show, true);
+});
