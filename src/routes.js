@@ -7,6 +7,7 @@ import { blockedMs, clearFailures, recordFailure } from './auth/limiter.js';
 import { authorizeUrl, exchangeCode, lineConfig, verifyIdToken } from './auth/line.js';
 import { MODULE_KEYS, MODULES, getModules } from './modules.js';
 import { MASTER_KINDS, checkReferences, parseDocument, parseFileIds, parseMaster } from './validate.js';
+import { loadItemColumns, saveItemColumns } from './item-columns.js';
 import { KINDS, confirmDocument, createDocument, findDuplicates, getDocument, listDocuments, moveDraftToCompany, updateDocument } from './db/documents.js';
 import { checkLink, readFile, signLink, uploadFiles } from './files.js';
 import { learnAliases } from './db/ai.js';
@@ -266,8 +267,14 @@ add('GET', '/api/me', 'store', async (ctx) => {
     user: { id: user.id, display_name: user.display_name, role: user.role },
     store: { id: store.id, name: store.name, theme_color: store.theme_color },
     modules: await getModules(ctx.db, store.id),
+    item_columns: await loadItemColumns(ctx.db, store.id),
     companies: companies.map(({ id, name, tax_id: taxId }) => ({ id, name, tax_id: taxId })),
   };
+});
+add('PUT', '/api/store/item-columns', 'owner', async (ctx) => {
+  const saved = await saveItemColumns(ctx.db, ctx.auth.store.id, await readJson(ctx.request));
+  await ctx.db.system.audit(ctx.auth.store.id, { actorKind: 'user', userId: ctx.auth.user.id, action: 'item_columns.update', entity: 'store', entityId: ctx.auth.store.id, detail: {} });
+  return { item_columns: saved };
 });
 add('PATCH', '/api/store/theme', 'owner', async (ctx) => {
   const { theme_color: color } = await readJson(ctx.request);
