@@ -176,7 +176,7 @@ function uploadView() {
     } catch (e) { finish(); show(h('div', { class: 'notice err' }, e.message)); }
   }
   function handleResult(r, ids, button) {
-    if (r.status === 'draft') { location.hash = `#/doc/${r.kind}/${r.id}`; return; }
+    if (r.status === 'draft') { if (r.company_id && r.company_id !== state.companyId) { state.companyId = r.company_id; remember('ledger_company', r.company_id); } location.hash = `#/doc/${r.kind}/${r.id}`; return; }
     const box = h('div', { class: 'notice warn' }, r.message);
     if (r.status === 'need_vendor' || r.status === 'need_customer') {
       box.append(h('p', {}, h('a', { class: 'btn', href: `#/settings/${r.status === 'need_vendor' ? 'vendors' : 'customers'}` }, '到設定新增'), ' ',
