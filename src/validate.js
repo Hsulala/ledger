@@ -67,6 +67,7 @@ export function parseDocument(kind, body, { forConfirm = false } = {}) {
     const row = {
       line_type: it.line_type ?? 'product',
       raw_name: text(it.raw_name, 80),
+      spec: text(it.spec, 60),
       product_id: typeof it.product_id === 'string' && it.product_id ? it.product_id : null,
       unit: text(it.unit, 10),
       unit_price_x100: optInt(f, `${p}.unit_price_x100`, it.unit_price_x100),

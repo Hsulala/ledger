@@ -31,7 +31,7 @@ header.top .store { color: var(--muted); }
 header.top nav { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
 header.top nav a { padding: 6px 12px; border-radius: var(--radius); color: var(--ink); }
 header.top nav a.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; text-decoration: none; }
-main { padding: 24px; max-width: 1240px; margin: 0 auto; }
+main { padding: 24px clamp(16px, 2.5vw, 48px); max-width: 2000px; margin: 0 auto; }
 h1 { font-size: 20px; margin: 0 0 16px; }
 h2 { font-size: 16px; margin: 24px 0 8px; }
 
@@ -69,11 +69,12 @@ tbody tr.click:hover { background: var(--surface); }
 .notice.warn { background: var(--flag); }
 
 /* 判讀確認頁：左原圖、右欄位 */
-.split { display: grid; grid-template-columns: minmax(300px, 5fr) 7fr; gap: 20px; align-items: start; }
+.split { display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; gap: 20px; align-items: start; }
 .viewer { position: sticky; top: 64px; }
 .viewer .stage { border: 1px solid var(--line); border-radius: var(--radius); height: calc(100vh - 220px); min-height: 360px; overflow: auto; background: var(--surface); }
-.viewer .stage img { width: 100%; display: block; cursor: zoom-in; }
-.viewer .stage img.zoom { width: 220%; cursor: zoom-out; }
+.viewer .stage .imgwrap { position: relative; margin: 0 auto; }
+.viewer .stage .imgwrap img { position: absolute; left: 50%; top: 50%; max-width: none; display: block; }
+.viewer .vtools { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
 .viewer .stage iframe { width: 100%; height: 100%; border: 0; }
 .viewer .thumbs { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .viewer .thumbs button { border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }
@@ -129,3 +130,13 @@ input.bad { border-color: #c0392b; background: #fdecea; }
   .st-table thead { display: table-header-group; } .st-table tr { break-inside: avoid; }
   .st-table th, .st-table td { font-size: 11px; padding: 3px 4px; }
 }
+
+/* 上傳頁：已上傳、還沒處理的照片 */
+.pgrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin: 10px 0 14px; }
+.pcard { position: relative; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; background: var(--bg); cursor: pointer; }
+.pcard.on { border-color: var(--accent); background: var(--accent-soft); }
+.pcard img { width: 100%; height: 130px; object-fit: cover; border-radius: 4px; background: var(--surface); }
+.pcard .pdfbadge { height: 130px; display: flex; align-items: center; justify-content: center; background: var(--surface); border-radius: 4px; color: var(--muted); }
+.pcard .pname { font-size: 12px; word-break: break-all; }
+.pcard input[type=checkbox] { position: absolute; top: 12px; left: 12px; width: 18px; height: 18px; }
+td.w-spec input { min-width: 110px; }

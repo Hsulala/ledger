@@ -104,7 +104,7 @@ function shell(active, ...content) {
   return [
     h('header', { class: 'top' },
       h('span', { class: 'brand' }, '帳房'), h('span', { class: 'store' }, me.store.name),
-      !me.companies.length ? h('span', { class: 'muted' }, '尚未建立買方公司') : ['upload', 'pending', 'statements'].includes(active) ? [h('span', { class: 'muted' }, '公司'), select] : null,
+      !me.companies.length ? h('span', { class: 'muted' }, '尚未建立買方公司') : ['statements'].includes(active) ? [h('span', { class: 'muted' }, '公司'), select] : null,
       h('nav', {}, NAV.filter(([key]) => key !== 'statements' || me.modules?.customerStatements?.enabled).map(([key, label]) => h('a', { href: `#/${key}`, class: key === active ? 'on' : '' }, label))),
       h('span', { class: 'muted' }, me.user.display_name),
       h('button', { class: 'btn small', onclick: async () => { await api('POST', '/api/auth/logout'); location.hash = ''; location.reload(); } }, '登出')),
@@ -157,23 +157,53 @@ async function overviewView() {
 }
 
 // ---------- 上傳頁 ----------
+// 上傳不用選買方公司：判讀時由單上的買方名稱自動歸到翔慧或翔媁。已上傳但還沒處理的照片會列在下方，可以勾選後再判讀，不必重傳。
+const fmtTime = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
 function uploadView() {
   const result = h('div', {});
+  const pendingBox = h('div', {});
+  const selected = new Set();
+  let ai = { enabled: false };
   const input = h('input', { type: 'file', multiple: true, accept: 'image/jpeg,image/png,image/webp,application/pdf', class: 'hidden' });
-  const zone = h('div', { class: 'dropzone' }, h('p', {}, '把單據照片拖到這裡，或'), h('button', { class: 'btn', onclick: () => input.click() }, '選擇檔案'), h('p', { class: 'muted' }, '可一次多張；JPEG、PNG、WebP 或 PDF，每個檔案 15 MB 內'));
+  const zone = h('div', { class: 'dropzone' }, h('p', {}, '把單據照片拖到這裡，或'), h('button', { class: 'btn', onclick: () => input.click() }, '選擇檔案'), h('p', { class: 'muted' }, '可一次多張，每張照片各自判讀成一張單據；JPEG、PNG、WebP 或 PDF，每個檔案 15 MB 內'));
 
   const aiReady = cid() ? api('GET', `/api/c/${cid()}/ai-usage`).catch(() => ({ enabled: false })) : Promise.resolve({ enabled: false });
 
-  async function recognizeNow(ids, button) {
+  async function recognizeOne(ids) {
+    const r = await api('POST', `/api/c/${cid()}/recognize`, { file_ids: ids });
+    return r;
+  }
+  // 每張各自判讀：依序做（一張約 10 到 40 秒），每張的結果列在下方；成功的草稿都在「待確認」
+  async function recognizeEach(ids, button) {
     button.disabled = true;
-    result.append(h('p', { class: 'muted', id: 'ai-wait' }, 'AI 判讀中，通常需要 10 到 40 秒…'));
-    const finish = () => { button.disabled = false; document.getElementById('ai-wait')?.remove(); };
-    const show = (node) => result.append(node);
+    const rows = ids.map((id) => ({ id, name: fileName(id), td: h('td', {}, h('span', { class: 'muted' }, '等待中…')) }));
+    result.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '檔名'), h('th', {}, '結果'))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, r.name), r.td)))));
+    let done = 0, failed = 0;
+    for (const r of rows) {
+      r.td.replaceChildren(h('span', { class: 'muted' }, 'AI 判讀中…'));
+      try {
+        const out = await recognizeOne([r.id]);
+        if (out.status === 'draft') {
+          done += 1;
+          r.td.replaceChildren(h('span', { class: 'tag ok' }, '已建立草稿'), ' ', h('a', { href: `#/doc/${out.kind}/${out.id}`, onclick: () => { state.companyId = out.company_id; remember('ledger_company', out.company_id); } }, '檢查'));
+        } else { failed += 1; r.td.replaceChildren(h('span', { class: 'tag warn' }, out.message ?? '無法處理')); }
+      } catch (e) { failed += 1; r.td.replaceChildren(h('span', { class: 'tag warn' }, e.message)); }
+      selected.delete(r.id);
+    }
+    button.disabled = false;
+    result.append(h('p', {}, `完成：${done} 張已建立草稿${failed ? `，${failed} 張需要處理` : ''}。`, ' ', h('a', { class: 'btn primary', href: '#/pending' }, '到待確認一張一張核對')));
+    ai = await aiReady.then(() => api('GET', `/api/c/${cid()}/ai-usage`)).catch(() => ai);
+    await loadPending();
+  }
+  async function recognizeMerged(ids, button) {
+    button.disabled = true;
+    result.replaceChildren(h('p', { class: 'muted' }, 'AI 判讀中，通常需要 10 到 40 秒…'));
     try {
-      const r = await api('POST', `/api/c/${cid()}/recognize`, { file_ids: ids });
-      finish();
+      const r = await recognizeOne(ids);
       handleResult(r, ids, button);
-    } catch (e) { finish(); show(h('div', { class: 'notice err' }, e.message)); }
+    } catch (e) { result.replaceChildren(h('div', { class: 'notice err' }, e.message)); }
+    button.disabled = false;
   }
   function handleResult(r, ids, button) {
     if (r.status === 'draft') { if (r.company_id && r.company_id !== state.companyId) { state.companyId = r.company_id; remember('ledger_company', r.company_id); } location.hash = `#/doc/${r.kind}/${r.id}`; return; }
@@ -184,7 +214,43 @@ function uploadView() {
           try { const again = await api('POST', `/api/c/${cid()}/extractions/${r.extraction_id}/build`, {}); handleResult(again, ids, button); } catch (e) { box.append(h('div', { class: 'notice err' }, e.message)); }
         } }, '建好了，重新比對')));
     }
-    result.append(box);
+    result.replaceChildren(box);
+  }
+
+  let pendingFiles = [];
+  const fileName = (id) => pendingFiles.find((f) => f.id === id)?.original_name ?? '';
+  async function loadPending() {
+    if (!cid()) return;
+    const data = await api('GET', `/api/c/${cid()}/pending`).catch(() => ({ files: [] }));
+    pendingFiles = data.files ?? [];
+    drawPending();
+  }
+  function drawPending() {
+    if (!pendingFiles.length) return pendingBox.replaceChildren();
+    const ids = () => pendingFiles.filter((f) => selected.has(f.id)).map((f) => f.id);
+    const mk = (label, cls, fn) => { const b = h('button', { class: cls }, label); b.addEventListener('click', () => fn(ids(), b)); return b; };
+    const cards = pendingFiles.map((f) => {
+      const img = h('img', { alt: f.original_name, loading: 'lazy' });
+      if (f.mime !== 'application/pdf') api('GET', `/api/files/${f.id}/link`).then((l) => { img.src = l.url; }).catch(() => {});
+      const box = h('input', { type: 'checkbox', checked: selected.has(f.id) });
+      box.addEventListener('change', () => { if (box.checked) selected.add(f.id); else selected.delete(f.id); drawPending(); });
+      return h('label', { class: `pcard${selected.has(f.id) ? ' on' : ''}` }, f.mime === 'application/pdf' ? h('div', { class: 'pdfbadge' }, 'PDF') : img, h('span', { class: 'pname' }, f.original_name), h('span', { class: 'muted' }, `上傳 ${fmtTime(f.created_at)}`), box);
+    });
+    const n = selected.size;
+    pendingBox.replaceChildren(
+      h('h2', {}, `已上傳、還沒處理的照片（${pendingFiles.length}）`),
+      h('p', { class: 'muted' }, '勾選要處理的照片。每張照片會各自判讀成一張單據；如果幾張是同一張單的不同頁，勾選後按「合併成同一份」。'),
+      h('div', { class: 'bar' },
+        h('button', { class: 'btn small', onclick: () => { for (const f of pendingFiles) selected.add(f.id); drawPending(); } }, '全選'),
+        h('button', { class: 'btn small', onclick: () => { selected.clear(); drawPending(); } }, '全不選')),
+      h('div', { class: 'pgrid' }, cards),
+      h('div', { class: 'actions', style: 'position:static;border:0' },
+        h('span', { class: 'muted' }, `已選 ${n} 張`),
+        ai.enabled && n ? mk('AI 判讀（每張各自一份單據）', 'btn primary', recognizeEach) : null,
+        ai.enabled && n > 1 ? mk('合併成同一份判讀', 'btn', recognizeMerged) : null,
+        n ? h('a', { class: 'btn', href: `#/doc/purchase/new?files=${ids().join(',')}` }, '手動建立進貨單') : null,
+        n ? h('a', { class: 'btn', href: `#/doc/order/new?files=${ids().join(',')}` }, '手動建立訂單') : null),
+      ai.enabled ? h('p', { class: 'muted' }, `本月已判讀 ${ai.used} / ${ai.limit} 份。AI 只負責讀欄位，金額加總由系統計算，讀完一定先是草稿，要你確認才入帳。`) : null);
   }
 
   async function send(files) {
@@ -194,43 +260,41 @@ function uploadView() {
     for (const f of files) form.append('files', f);
     try {
       const { files: out } = await api('POST', `/api/c/${cid()}/files`, form);
-      const ai = await aiReady;
-      const ok = out.filter((f) => f.id);
-      const fresh = ok.filter((f) => !f.duplicate);
-      const ids = [...new Set(ok.map((f) => f.id))];
+      ai = await aiReady;
+      await loadPending();
+      for (const f of out) if (f.id && pendingFiles.some((p) => p.id === f.id)) selected.add(f.id);
+      drawPending();
+      const bad = out.filter((f) => f.error);
+      const dup = out.filter((f) => f.duplicate).length;
       result.replaceChildren(
-        h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, '檔名'), h('th', {}, '結果'))),
-          h('tbody', {}, out.map((f) => h('tr', {}, h('td', {}, f.name), h('td', {}, f.error ? h('span', { class: 'tag warn' }, f.error) : f.duplicate ? h('span', { class: 'tag warn' }, '重複，已有相同照片') : h('span', { class: 'tag ok' }, '已上傳')))))),
-        ids.length ? h('div', { class: 'actions', style: 'position:static;border:0' },
-          h('span', { class: 'muted' }, `${fresh.length} 張新照片，${ok.length - fresh.length} 張重複`),
-          ai.enabled ? (() => { const b = h('button', { class: 'btn primary' }, 'AI 判讀（這些檔案視為同一份單據）'); b.addEventListener('click', () => recognizeNow(ids, b)); return b; })() : null,
-          h('a', { class: 'btn', href: `#/doc/purchase/new?files=${ids.join(',')}` }, '手動建立進貨單'),
-          h('a', { class: 'btn', href: `#/doc/order/new?files=${ids.join(',')}` }, '手動建立訂單')) : null,
-        ai.enabled ? h('p', { class: 'muted' }, `本月已判讀 ${ai.used} / ${ai.limit} 份。AI 只負責讀欄位，金額加總由系統計算，讀完一定先是草稿，要你確認才入帳。`) : null);
+        h('p', {}, `收到 ${out.length - bad.length} 張，已列在下方並勾選。${dup ? `其中 ${dup} 張之前傳過（沿用原來那張）。` : ''}`),
+        bad.length ? h('div', { class: 'notice warn' }, bad.map((f) => `${f.name}：${f.error}`).join('；')) : null);
     } catch (e) { result.replaceChildren(h('div', { class: 'notice err' }, e.message)); }
   }
-  input.addEventListener('change', () => send([...input.files]));
+  input.addEventListener('change', () => { send([...input.files]); input.value = ''; });
   zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('over'));
   zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); send([...e.dataTransfer.files]); });
-  mount(shell('upload', h('h1', {}, '上傳單據'), cid() ? [zone, input, result] : needCompany()));
+  mount(shell('upload', h('h1', {}, '上傳單據'), cid() ? [zone, input, result, pendingBox] : needCompany()));
+  aiReady.then((r) => { ai = r; return loadPending(); });
 }
 
 // ---------- 待確認 ----------
 async function pendingView() {
   mount(shell('pending', h('h1', {}, '待確認'), h('p', { class: 'muted' }, '載入中…')));
   if (!cid()) return mount(shell('pending', h('h1', {}, '待確認'), needCompany()));
-  const data = await api('GET', `/api/c/${cid()}/pending`);
-  const row = (kind, d) => h('tr', { class: 'click', onclick: () => { location.hash = `#/doc/${kind}/${d.id}`; } },
-    h('td', {}, kind === 'purchase' ? '進貨' : '訂單'), h('td', {}, d.doc_date ?? '（未填）'),
+  // 草稿不分公司一起列（買方公司由判讀自動歸類），點進去會自動切到那家公司
+  const [pur, ord, data] = await Promise.all([
+    api('GET', '/api/all/purchases?status=draft&limit=200'), api('GET', '/api/all/orders?status=draft&limit=200'), api('GET', `/api/c/${cid()}/pending`)]);
+  const row = (kind, d) => h('tr', { class: 'click', onclick: () => { state.companyId = d.company_id; remember('ledger_company', d.company_id); location.hash = `#/doc/${kind}/${d.id}`; } },
+    h('td', {}, companyName(d.company_id)), h('td', {}, kind === 'purchase' ? '進貨' : '訂單'), h('td', {}, d.doc_date ?? '（未填）'),
     h('td', {}, kind === 'purchase' ? `${nameOf('vendors', d.vendor_id)} ${d.vendor_doc_no}` : `${nameOf('customers', d.customer_id)} ${d.sales_no}`),
     h('td', { class: 'num' }, money(d.total_amount)), h('td', {}, h('span', { class: 'tag warn' }, '草稿')));
-  const rows = [...data.purchases.map((d) => row('purchase', d)), ...data.orders.map((d) => row('order', d))];
+  const rows = [...pur.rows.map((d) => row('purchase', d)), ...ord.rows.map((d) => row('order', d))];
   mount(shell('pending', h('h1', {}, '待確認'),
-    rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['類型', '單據日期', '廠商或客戶與單號', '合計', '狀態'].map((t) => h('th', {}, t)))), h('tbody', {}, rows)) : h('p', { class: 'muted' }, '沒有待確認的單據。'),
+    rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['公司', '類型', '單據日期', '廠商或客戶與單號', '合計', '狀態'].map((t) => h('th', { class: t === '合計' ? 'num' : '' }, t)))), h('tbody', {}, rows)) : h('p', { class: 'muted' }, '沒有待確認的單據。'),
     data.files.length ? [h('h2', {}, `還沒建立單據的照片（${data.files.length}）`),
-      h('p', {}, h('a', { class: 'btn', href: `#/doc/purchase/new?files=${data.files.map((f) => f.id).join(',')}` }, '用這些照片建立進貨單'), ' ',
-        h('a', { class: 'btn', href: `#/doc/order/new?files=${data.files.map((f) => f.id).join(',')}` }, '建立訂單'))] : null));
+      h('p', { class: 'muted' }, '這些照片已上傳但還沒判讀，到「上傳」頁勾選後處理。'), h('p', {}, h('a', { class: 'btn', href: '#/upload' }, '到上傳頁處理'))] : null));
 }
 
 // ---------- 清單頁 ----------
@@ -316,6 +380,7 @@ async function docView(kind, id, query) {
       cell('', lineSel),
       cell('w-name', input({ get: () => it.raw_name, set: (v) => { it.raw_name = v; }, flagKey: 'raw_name', flagStore: it.flagsObj })),
       cell('', productSel),
+      cell('w-spec', input({ get: () => it.spec, set: (v) => { it.spec = v; }, flagKey: 'spec', flagStore: it.flagsObj, placeholder: '單上沒寫可留空' })),
       ...(isPurchase
         ? [num('cases', toInt), num('packs', toInt)]
         : [num('qty', toInt)]),
@@ -330,27 +395,72 @@ async function docView(kind, id, query) {
   const viewer = h('div', { class: 'viewer' });
   const stage = h('div', { class: 'stage' });
   const thumbs = h('div', { class: 'thumbs' });
+  // 圖片可旋轉（手機拍的單常常是橫的）與放大；每張照片各自記住旋轉角度
+  const view = { rot: 0, zoom: 1 };
+  let currentImg = null;
+  function layoutImg() {
+    if (!currentImg) return;
+    const { img, wrap } = currentImg;
+    const W = stage.clientWidth * view.zoom;
+    const r = (img.naturalHeight || 1) / (img.naturalWidth || 1);
+    const turned = view.rot % 180 !== 0;
+    const imgW = turned ? W / r : W;
+    wrap.style.width = `${W}px`;
+    wrap.style.height = `${turned ? imgW : W * r}px`;
+    img.style.width = `${imgW}px`;
+    img.style.transform = `translate(-50%, -50%) rotate(${view.rot}deg)`;
+  }
+  const tool = (label, title, fn) => h('button', { class: 'btn small', title, onclick: fn }, label);
+  const toolbar = h('div', { class: 'vtools' },
+    tool('↺ 左轉', '向左轉 90 度', () => { view.rot = (view.rot + 270) % 360; layoutImg(); }),
+    tool('↻ 右轉', '向右轉 90 度', () => { view.rot = (view.rot + 90) % 360; layoutImg(); }),
+    tool('＋ 放大', '放大', () => { view.zoom = Math.min(view.zoom * 1.4, 5); layoutImg(); }),
+    tool('－ 縮小', '縮小', () => { view.zoom = Math.max(view.zoom / 1.4, 0.4); layoutImg(); }),
+    tool('還原', '回到原本大小與方向', () => { view.rot = 0; view.zoom = 1; layoutImg(); }));
   async function showFile(file, button) {
     thumbs.querySelectorAll('button').forEach((b) => b.classList.remove('on'));
     button?.classList.add('on');
     const { url, mime } = await api('GET', `/api/files/${file.id}/link`);
-    if (mime === 'application/pdf') stage.replaceChildren(h('iframe', { src: url, title: '原始單據' }));
-    else { const img = h('img', { src: url, alt: '原始單據' }); img.addEventListener('click', () => img.classList.toggle('zoom')); stage.replaceChildren(img); }
+    if (mime === 'application/pdf') { currentImg = null; toolbar.classList.add('hidden'); stage.replaceChildren(h('iframe', { src: url, title: '原始單據' })); return; }
+    toolbar.classList.remove('hidden');
+    view.rot = 0; view.zoom = 1;
+    const img = h('img', { src: url, alt: '原始單據' });
+    const wrap = h('div', { class: 'imgwrap' }, img);
+    currentImg = { img, wrap };
+    img.addEventListener('load', layoutImg);
+    stage.replaceChildren(wrap);
+    layoutImg();
   }
+  window.addEventListener('resize', layoutImg);
   if (doc.files.length) {
     doc.files.forEach((f, i) => { const b = h('button', { onclick: () => showFile(f, b) }, `第 ${i + 1} 頁`); thumbs.append(b); });
     showFile(doc.files[0], thumbs.firstChild).catch((e) => stage.replaceChildren(h('p', { class: 'muted', style: 'padding:12px' }, e.message)));
-    viewer.append(stage, thumbs, h('p', { class: 'muted' }, '點圖片可放大。'));
+    viewer.append(toolbar, stage, thumbs);
   } else viewer.append(h('div', { class: 'stage' }, h('p', { class: 'muted', style: 'padding:16px' }, '這張單沒有附原始照片（手動輸入）。')));
 
+  // 買方公司：AI 沒讀到或讀錯時可以在這裡改；改了之後整張草稿（含照片）一起搬過去
+  const companySelect = () => {
+    const el = h('select', { disabled: readonly }, state.me.companies.map((c) => h('option', { value: c.id, selected: c.id === cid() }, c.name)));
+    el.addEventListener('change', async () => {
+      try {
+        await save();
+        await api('POST', `${base}/${id}/company`, { company_id: el.value });
+        state.companyId = el.value; remember('ledger_company', el.value);
+        route();
+      } catch (e) { el.value = cid(); showError(e); }
+    });
+    return h('label', { class: 'field' }, '買方公司', el);
+  };
   const hdr = isPurchase
-    ? [headerPicker('廠商', 'vendor_id', 'vendors'),
-       headerSelect('單據類型', 'doc_type', Object.entries(DOC_TYPES)),
+    ? [...(id !== 'new' && !readonly && state.me.companies.length > 1 ? [companySelect()] : []),
+       headerPicker('廠商', 'vendor_id', 'vendors'),
+       headerSelect('單據類型', 'doc_type', Object.entries(DOC_TYPES).filter(([v]) => v !== 'sales' || form.doc_type === 'sales')),
        headerField('廠商單號', 'vendor_doc_no'),
        headerField('單據日期', 'doc_date', { type: 'date' }),
        headerField('單上原始日期寫法', 'doc_date_raw', { placeholder: '例如 115/11/10' }),
        headerSelect('稅別', 'tax_mode', Object.entries(TAX))]
-    : [headerPicker('客戶', 'customer_id', 'customers'),
+    : [...(id !== 'new' && !readonly && state.me.companies.length > 1 ? [companySelect()] : []),
+       headerPicker('客戶', 'customer_id', 'customers'),
        headerField('銷貨單號', 'sales_no'), headerField('單據日期', 'doc_date', { type: 'date' }),
        headerField('業務', 'salesperson'), headerField('發票號碼（事後回填）', 'invoice_no')];
 
@@ -387,8 +497,8 @@ async function docView(kind, id, query) {
 
   function render() {
     const head = isPurchase
-      ? ['類型', '品名（單上寫法）', '對應商品', '箱數', '包數', '單位', '單價（元）', '金額（元）', '']
-      : ['類型', '品名（單上寫法）', '對應商品', '數量', '單位', '單價（元）', '金額（元）', ''];
+      ? ['類型', '品名（單上寫法）', '對應商品', '規格', '箱數', '包數', '單位', '單價（元）', '金額（元）', '']
+      : ['類型', '品名（單上寫法）', '對應商品', '規格', '數量', '單位', '單價（元）', '金額（元）', ''];
     const form2 = h('div', {},
       readonly ? h('div', { class: 'notice' }, '這張單已確認入帳，不能再修改。') : null,
       !readonly && (form.note ?? '').startsWith('【判讀提醒】') ? h('div', { class: 'notice warn' }, 'AI 讀完這張單據，請對照左邊照片檢查標黃的欄位。', h('br'), form.note) : null,

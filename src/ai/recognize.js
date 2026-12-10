@@ -25,9 +25,11 @@ const ITEM_FLAG = { name: 'raw_name', sku: 'vendor_sku', cases: 'cases', packs: 
 export async function recognize({ env, db, scope: givenScope, store, userId, fileIds, fetchImpl, now = new Date() }) {
   let scope = givenScope;
   if (!fileIds.length) throw new HttpError(400, '請選擇要判讀的檔案');
-  const files = await scope.list('source_files', { in: { id: fileIds } });
+  // 同一張照片不論先前傳在哪家公司都算重複，所以這裡在整家店找；尚未建單的檔案一律改掛到目前這家，之後再依單上買方調整
+  const files = await scope.allCompanies().list('source_files', { in: { id: fileIds } });
   if (files.length !== fileIds.length) throw new HttpError(404, '找不到部分檔案');
   if (files.some((f) => f.doc_id || f.status !== 'pending')) throw new HttpError(409, '部分檔案已經建立過單據');
+  if (files.some((f) => f.company_id !== scope.companyId)) await moveFilesToCompany(db.scope(store.id), fileIds, scope.companyId);
   const { used, limit } = await usageOf(db, store.id, now);
   if (used >= limit) throw new HttpError(429, `本月 AI 判讀次數已達上限（${limit} 份）。如需調整，請聯絡管理者。`);
 
@@ -135,7 +137,7 @@ async function buildFromExtraction({ scope, db, store, userId, extractionId, out
     if (amount.uncertain) itemFlags.amount = true;
     const row = {
       line_type: ['product', 'freight', 'gift'].includes(it.line_type) ? it.line_type : 'product',
-      raw_name: String(it.name ?? '').slice(0, 80), unit: String(it.unit ?? '').slice(0, 10),
+      raw_name: String(it.name ?? '').slice(0, 80), spec: String(it.spec ?? '').slice(0, 60), unit: String(it.unit ?? '').slice(0, 10),
       unit_price_x100: price.value, amount: amount.value, edited: 0,
     };
     if (kind === 'purchase') {
