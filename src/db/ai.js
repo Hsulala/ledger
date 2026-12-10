@@ -25,3 +25,11 @@ export async function learnAliases(s, vendorId, items) {
   }
   if (stmts.length) await s.batch(stmts);
 }
+
+// 單上的買方是另一家公司時，把這些待處理檔案改掛到那家公司（只動尚未建立單據的檔案）
+export async function moveFilesToCompany(s, fileIds, companyId) {
+  if (!fileIds.length) return;
+  await s.prepare(
+    `UPDATE source_files SET company_id = ? WHERE store_id = :store AND doc_id IS NULL AND id IN (${fileIds.map(() => '?').join(',')})`,
+    [companyId, ...fileIds]).run();
+}

@@ -3,7 +3,7 @@
 
 import { HttpError, nowIso, uuid } from '../util.js';
 import { createDocument } from '../db/documents.js';
-import { countRecognitions, recordExtraction } from '../db/ai.js';
+import { countRecognitions, moveFilesToCompany, recordExtraction } from '../db/ai.js';
 import { callModel, MAX_IMAGE_BYTES, PROMPT_VERSION } from './extract.js';
 import { matchParty, matchProduct, parseDateText, toInt, toPriceX100 } from './normalize.js';
 
@@ -22,7 +22,8 @@ const TITLE_TYPES = [[/出貨/, 'shipment'], [/送貨/, 'delivery'], [/進貨/, 
 const docTypeOf = (title) => { for (const [re, t] of TITLE_TYPES) if (re.test(title ?? '')) return { type: t, uncertain: false }; return { type: 'delivery', uncertain: true }; };
 const ITEM_FLAG = { name: 'raw_name', sku: 'vendor_sku', cases: 'cases', packs: 'packs', unit: 'unit', unit_price: 'unit_price_x100', amount: 'amount' };
 
-export async function recognize({ env, db, scope, store, userId, fileIds, fetchImpl, now = new Date() }) {
+export async function recognize({ env, db, scope: givenScope, store, userId, fileIds, fetchImpl, now = new Date() }) {
+  let scope = givenScope;
   if (!fileIds.length) throw new HttpError(400, '請選擇要判讀的檔案');
   const files = await scope.list('source_files', { in: { id: fileIds } });
   if (files.length !== fileIds.length) throw new HttpError(404, '找不到部分檔案');
@@ -41,6 +42,13 @@ export async function recognize({ env, db, scope, store, userId, fileIds, fetchI
   }
 
   const { output, model, usage } = await callModel({ env, fetchImpl, files: loaded });
+  // 買方公司由單上的買方名稱或統編自動判斷，不需要使用者先選；對不到才留在原本那家，並在草稿提醒
+  const companies = await db.scope(store.id).list('companies', { limit: 100 });
+  const buyer = matchParty(companies.filter((c) => c.active), { name: output.buyer_name, taxId: output.buyer_tax_id });
+  if (buyer && buyer.id !== scope.companyId) {
+    await moveFilesToCompany(db.scope(store.id), fileIds, buyer.id);
+    scope = scope.forCompany(buyer.id);
+  }
   const extractionId = uuid();
   await recordExtraction(db.scope(store.id), {
     usage: { id: uuid(), model, purpose: 'recognize', input_tokens: usage.input, output_tokens: usage.output, cost_usd_micros: 0, at: nowIso() },
@@ -64,11 +72,14 @@ export async function rebuild({ scope, db, store, userId, extractionId, now = ne
 async function buildFromExtraction({ scope, db, store, userId, extractionId, output, fileIds, now }) {
   const sys = db.scope(store.id);
   const setStatus = (status, extra = {}) => sys.update('extractions', extractionId, { status, ...extra });
-  const kind = output.doc_kind === 'purchase_delivery' ? 'purchase' : output.doc_kind === 'sales_order' ? 'order' : null;
+  // 實務上廠商常拿估價單、手寫便條當送貨單用，所以不因為標題不是「送貨單」就拒絕：
+  // 只要讀到品項就當進貨單草稿，標題存疑的地方標黃請人確認；只有對帳單與請款單、或根本沒品項才不建立
+  const hasItems = (output.items ?? []).length > 0;
+  const kind = output.doc_kind === 'purchase_delivery' ? 'purchase' : output.doc_kind === 'sales_order' ? 'order' : output.doc_kind === 'other' && hasItems ? 'purchase' : null;
   if (!kind) {
     await setStatus('unsupported', { doc_kind: output.doc_kind });
-    const label = { vendor_statement: '對帳單', payment_request: '請款單' }[output.doc_kind] ?? '這類單據';
-    return { status: 'unsupported', doc_kind: output.doc_kind, message: `這是${label}，目前還不能自動處理（月底對帳功能完成後才會支援）。已保留判讀結果。` };
+    const label = { vendor_statement: '對帳單', payment_request: '請款單' }[output.doc_kind];
+    return { status: 'unsupported', doc_kind: output.doc_kind, message: label ? `這是${label}，目前還不能自動處理（月底對帳功能完成後才會支援）。已保留判讀結果。` : '沒有讀到任何品項，無法建立草稿。已保留判讀結果，請確認照片是否清楚，或改用「手動建立進貨單」。' };
   }
 
   const warnings = [];
@@ -91,6 +102,7 @@ async function buildFromExtraction({ scope, db, store, userId, extractionId, out
     if (!buyer && (output.buyer_name || output.buyer_tax_id)) warnings.push(`單上的買方「${output.buyer_name ?? output.buyer_tax_id}」找不到對應的買方公司`);
     const t = docTypeOf(output.doc_title);
     header.doc_type = t.type; if (t.uncertain) flags.doc_type = true;
+    if (output.doc_kind === 'other') warnings.push(`單據標題是「${output.doc_title ?? '未讀到'}」，不是一般送貨單，已當作進貨單草稿，請確認這是實際收到的貨`);
     header.vendor_doc_no = String(output.doc_no ?? '').slice(0, 40);
     if (!header.vendor_doc_no || (output.uncertain_fields ?? []).includes('doc_no')) flags.vendor_doc_no = true;
     header.tax_mode = output.tax_mode === 'excl' || output.tax_mode === 'incl' ? output.tax_mode : 'unknown';
@@ -162,5 +174,5 @@ async function buildFromExtraction({ scope, db, store, userId, extractionId, out
 
   const id = await createDocument(scope, kind, { header, items, fileIds }, userId);
   await setStatus('built', { doc_kind: kind, doc_id: id });
-  return { status: 'draft', kind, id, warnings, flagged: Object.keys(flags).length + items.filter((it) => it.flags !== '{}').length };
+  return { status: 'draft', kind, id, company_id: scope.companyId, warnings, flagged: Object.keys(flags).length + items.filter((it) => it.flags !== '{}').length };
 }

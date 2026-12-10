@@ -190,3 +190,33 @@ test('AI 呼叫被拒時依原因顯示具體提示', async () => {
     assert.match(res.data.error, re, String(status));
   }
 });
+
+test('標題不是送貨單（例如估價單）但有品項：照樣建進貨單草稿，標黃請人確認', async () => {
+  const { env, a, co, upload } = await setup({ ...PURCHASE_OUTPUT, doc_kind: 'other', doc_title: '估價單' });
+  const [fid] = await upload(7);
+  const res = await call(env, 'POST', `/api/c/${co}/recognize`, { cookie: a.cookie, body: { file_ids: [fid] } });
+  assert.equal(res.data.status, 'draft');
+  assert.equal(res.data.kind, 'purchase');
+  assert.ok(res.data.warnings.some((w) => /估價單/.test(w)));
+});
+
+test('other 且沒有任何品項：不建單據，說明原因', async () => {
+  const { env, a, co, upload } = await setup({ doc_kind: 'other', doc_title: null, items: [] });
+  const [fid] = await upload(8);
+  const res = await call(env, 'POST', `/api/c/${co}/recognize`, { cookie: a.cookie, body: { file_ids: [fid] } });
+  assert.equal(res.data.status, 'unsupported');
+  assert.match(res.data.message, /沒有讀到任何品項/);
+});
+
+test('買方公司由單上名稱自動判斷：目前選翔慧、單上是翔媁，草稿與檔案都歸翔媁', async () => {
+  const { env, a, co, upload } = await setup({ ...PURCHASE_OUTPUT, buyer_name: '翔媁有限公司', buyer_tax_id: null });
+  const [fid] = await upload(9);
+  const res = await call(env, 'POST', `/api/c/${co}/recognize`, { cookie: a.cookie, body: { file_ids: [fid] } });
+  assert.equal(res.data.status, 'draft');
+  assert.equal(res.data.company_id, a.companyIds['翔媁']);
+  const row = env.DB.raw.prepare('SELECT company_id FROM purchases WHERE id = ?').get(res.data.id);
+  assert.equal(row.company_id, a.companyIds['翔媁']);
+  const file = env.DB.raw.prepare('SELECT company_id, doc_id FROM source_files WHERE id = ?').get(fid);
+  assert.equal(file.company_id, a.companyIds['翔媁']);
+  assert.equal(file.doc_id, res.data.id);
+});
