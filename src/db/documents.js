@@ -7,13 +7,13 @@ export const KINDS = {
   purchase: {
     table: 'purchases', itemTable: 'purchase_items', fk: 'purchase_id', audit: 'purchase',
     headerCols: ['vendor_id', 'doc_type', 'vendor_doc_no', 'doc_date', 'doc_date_raw', 'tax_mode', 'tax_amount', 'total_amount', 'source', 'flags', 'note'],
-    itemCols: ['line_type', 'raw_name', 'vendor_sku', 'product_id', 'cases', 'packs', 'unit', 'unit_price_x100', 'amount', 'confidence', 'edited', 'flags', 'note'],
+    itemCols: ['line_type', 'raw_name', 'spec', 'vendor_sku', 'product_id', 'cases', 'packs', 'unit', 'unit_price_x100', 'amount', 'confidence', 'edited', 'flags', 'note'],
     searchCols: ['vendor_doc_no', 'note'], itemSearchCols: ['raw_name', 'vendor_sku'],
   },
   order: {
     table: 'orders', itemTable: 'order_items', fk: 'order_id', audit: 'order',
     headerCols: ['customer_id', 'sales_no', 'doc_date', 'doc_date_raw', 'salesperson', 'tax_amount', 'total_amount', 'invoice_no', 'source', 'flags', 'note'],
-    itemCols: ['line_type', 'raw_name', 'product_id', 'qty', 'unit', 'unit_price_x100', 'amount', 'confidence', 'edited', 'flags', 'note'],
+    itemCols: ['line_type', 'raw_name', 'spec', 'product_id', 'qty', 'unit', 'unit_price_x100', 'amount', 'confidence', 'edited', 'flags', 'note'],
     searchCols: ['sales_no', 'invoice_no', 'salesperson', 'note'], itemSearchCols: ['raw_name'],
   },
 };
@@ -38,7 +38,7 @@ function itemInsert(s, cfg, docId, position, item) {
 function defaultFor(col) {
   if (col === 'edited') return 0;
   if (col === 'flags') return '{}';
-  if (['raw_name', 'vendor_sku', 'unit', 'note'].includes(col)) return '';
+  if (['raw_name', 'spec', 'vendor_sku', 'unit', 'note'].includes(col)) return '';
   if (col === 'line_type') return 'product';
   return null;
 }
@@ -151,4 +151,21 @@ export async function findDuplicates(s, kind, header, excludeId) {
   if (!header.sales_no) return [];
   const rows = await wide.list('orders', { where: { sales_no: header.sales_no, status: 'confirmed' }, limit: 20 });
   return rows.filter((r) => r.id !== excludeId).map(({ id, company_id, doc_date, total_amount }) => ({ id, company_id, doc_date, total_amount }));
+}
+
+// 草稿改掛到另一家買方公司（單據、品項沿用、原始照片一起搬）。只有草稿可以搬；回傳 false 代表不是草稿。
+export async function moveDraftToCompany(s, kind, id, toCompanyId, userId) {
+  const cfg = KINDS[kind];
+  const t = stamp();
+  const moved = `EXISTS (SELECT 1 FROM ${cfg.table} WHERE store_id = :store AND company_id = ? AND id = ? AND status = 'draft' AND updated_at = ?)`;
+  const res = await s.batch([
+    s.prepare(`UPDATE ${cfg.table} SET company_id = ?, updated_at = ? WHERE store_id = :store AND company_id = ? AND id = ? AND status = 'draft'`, [toCompanyId, t, s.companyId, id]),
+    s.prepare(`UPDATE source_files SET company_id = ? WHERE store_id = :store AND doc_kind = ? AND doc_id = ? AND company_id = ? AND ${moved.replace('company_id = ?', 'company_id = ?')}`,
+      [toCompanyId, kind, id, s.companyId, toCompanyId, id, t]),
+    s.prepare(
+      `INSERT INTO audit_log (id, store_id, user_id, actor_kind, action, entity, entity_id, detail, at)
+       SELECT ?, :store, ?, 'user', ?, ?, ?, ?, ? WHERE ${moved}`,
+      [uuid(), userId, `${cfg.audit}.move_company`, cfg.audit, id, JSON.stringify({ from: s.companyId, to: toCompanyId }), t, toCompanyId, id, t]),
+  ]);
+  return Number(res[0].meta.changes) === 1;
 }

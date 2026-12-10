@@ -7,7 +7,7 @@ import { blockedMs, clearFailures, recordFailure } from './auth/limiter.js';
 import { authorizeUrl, exchangeCode, lineConfig, verifyIdToken } from './auth/line.js';
 import { MODULE_KEYS, MODULES, getModules } from './modules.js';
 import { MASTER_KINDS, checkReferences, parseDocument, parseFileIds, parseMaster } from './validate.js';
-import { KINDS, confirmDocument, createDocument, findDuplicates, getDocument, listDocuments, updateDocument } from './db/documents.js';
+import { KINDS, confirmDocument, createDocument, findDuplicates, getDocument, listDocuments, moveDraftToCompany, updateDocument } from './db/documents.js';
 import { checkLink, readFile, signLink, uploadFiles } from './files.js';
 import { learnAliases } from './db/ai.js';
 import { overview } from './db/overview.js';
@@ -363,7 +363,7 @@ add('GET', '/api/c/:cid/pending', 'store', async (ctx) => {
   const [purchases, orders, files] = await Promise.all([
     s.list('purchases', { where: { status: 'draft' }, order: [['created_at', 'desc']], limit: 200 }),
     s.list('orders', { where: { status: 'draft' }, order: [['created_at', 'desc']], limit: 200 }),
-    s.list('source_files', { where: { status: 'pending', doc_id: null }, order: [['created_at', 'desc']], limit: 200 }),
+    s.allCompanies().list('source_files', { where: { status: 'pending', doc_id: null }, order: [['created_at', 'desc']], limit: 200 }),
   ]);
   return { purchases, orders, files };
 });
@@ -475,6 +475,19 @@ for (const kind of Object.keys(KINDS)) {
       throw new HttpError((await s.get(KINDS[kind].table, ctx.params.id)) ? 409 : 404, '只有草稿可以修改，已確認入帳的單據不能改');
     }
     return { ok: true };
+  });
+  // 草稿改掛到另一家買方公司（AI 沒讀到或讀錯買方時用）
+  add('POST', `${base}/:id/company`, 'store', async (ctx) => {
+    const s = await companyScope(ctx);
+    await requireModule(ctx, 'purchaseOrders');
+    const { company_id: to } = await readJson(ctx.request);
+    const target = typeof to === 'string' ? await ctx.db.scope(ctx.auth.store.id).get('companies', to) : null;
+    if (!target || !target.active) throw new HttpError(400, '找不到這家買方公司');
+    if (target.id === s.companyId) return { ok: true, company_id: target.id };
+    if (!(await moveDraftToCompany(s, kind, ctx.params.id, target.id, ctx.auth.user.id))) {
+      throw new HttpError((await s.get(KINDS[kind].table, ctx.params.id)) ? 409 : 404, '只有草稿可以改買方公司');
+    }
+    return { ok: true, company_id: target.id };
   });
   add('POST', `${base}/:id/confirm`, 'store', async (ctx) => {
     const s = await companyScope(ctx);

@@ -40,6 +40,7 @@ export const TOOL = {
             line_type: { type: 'string', enum: ['product', 'freight', 'gift'], description: '運費記 freight，贈品記 gift，其餘 product' },
             name: { type: 'string', description: '品名，照印的寫' },
             sku: STR,
+            spec: { ...STR, description: '規格欄位上印或寫的字（例如 5斤裝、1箱12包、300g），沒有就 null，不要自己推算' },
             cases: { ...NUM, description: '箱數（只有單上有分箱與包時填）' },
             packs: { ...NUM, description: '包數（只有單上有分箱與包時填）' },
             qty: { ...NUM, description: '數量（沒有分箱與包時填）' },
