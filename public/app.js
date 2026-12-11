@@ -1,4 +1,6 @@
 // 帳房客戶端。不使用任何建置工具；所有使用者資料都用 textContent 寫入畫面（不拼 HTML 字串）。
+import { norm, searchProducts, searchRows, suggestProduct } from './match.js';
+
 const $app = document.getElementById('app');
 
 // ---------- 小工具 ----------
@@ -48,42 +50,194 @@ function applyTheme(color) {
 }
 
 // ---------- 狀態 ----------
-const state = { me: null, companyId: null, masters: {}, listCompany: 'all' };
+const state = { me: null, companyId: null, masters: {}, hints: { vendor_aliases: [], store_aliases: [], vendor_used: [], customer_used: [] }, listCompany: 'all' };
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* 無痕模式等情況略過 */ } };
 const recall = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 
 async function loadMasters() {
   const kinds = ['vendors', 'products', 'customers'];
-  const results = await Promise.all(kinds.map((k) => api('GET', `/api/master/${k}`)));
+  const [hints, ...results] = await Promise.all([api('GET', '/api/product-hints').catch(() => null), ...kinds.map((k) => api('GET', `/api/master/${k}`))]);
   kinds.forEach((k, i) => { state.masters[k] = results[i].rows; });
-  buildDatalists();
+  state.hints = hints ?? { vendor_aliases: [], store_aliases: [], vendor_used: [], customer_used: [] };
 }
 
-// 商品、客戶有上千筆，下拉選單不好用，改成輸入名稱或代號搜尋（原生 datalist，整份只建一次）
+// 商品、客戶有上千筆：改用可搜尋的選單（打品名、品號任一段都能找，空白隔開多個關鍵字）。
+// 選單只有一份、浮在頁面上（品項表格會左右捲動，放在格子裡會被切掉）
 const labelOf = {
   vendors: (r) => r.name,
   products: (r) => (r.sku ? `${r.name}（${r.sku}）` : r.name),
   customers: (r) => (r.code ? `${r.name}（${r.code}）` : r.name),
 };
-function buildDatalists() {
-  for (const kind of Object.keys(labelOf)) {
-    document.getElementById(`dl-${kind}`)?.remove();
-    const dl = h('datalist', { id: `dl-${kind}` }, (state.masters[kind] ?? []).filter((r) => r.active !== 0).map((r) => h('option', { value: labelOf[kind](r) })));
-    document.body.append(dl);
-  }
+const SEARCH_FIELDS = { vendors: ['name', 'aliases', 'legacy_code'], customers: ['name', 'code', 'aliases'], products: ['name', 'sku'] };
+const byId = (kind, id) => (state.masters[kind] ?? []).find((r) => r.id === id);
+
+const combo = { list: null, input: null, options: [], active: -1 };
+function comboList() {
+  if (combo.list) return combo.list;
+  combo.list = h('ul', { class: 'combo-list hidden', role: 'listbox' });
+  // 按住選項時不要讓輸入框先失去焦點（否則選單會在點到之前就關掉）
+  combo.list.addEventListener('mousedown', (e) => e.preventDefault());
+  document.body.append(combo.list);
+  const place = () => { if (combo.input && !combo.list.classList.contains('hidden')) positionCombo(); };
+  window.addEventListener('scroll', place, true);
+  window.addEventListener('resize', place);
+  return combo.list;
 }
-function picker(kind, { value, onpick, disabled, className, placeholder = '輸入名稱或代號搜尋' }) {
-  const rows = state.masters[kind] ?? [];
-  const byLabel = new Map(rows.map((r) => [labelOf[kind](r), r.id]));
-  const current = rows.find((r) => r.id === value);
-  const el = h('input', { list: `dl-${kind}`, value: current ? labelOf[kind](current) : '', disabled, class: className, placeholder, autocomplete: 'off' });
-  el.addEventListener('change', () => {
+function positionCombo() {
+  const r = combo.input.getBoundingClientRect();
+  const list = combo.list;
+  const width = Math.max(r.width, Math.min(420, window.innerWidth - 16));
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+  const below = window.innerHeight - r.bottom;
+  list.style.left = `${left}px`;
+  list.style.width = `${width}px`;
+  if (below < 220 && r.top > below) { list.style.top = ''; list.style.bottom = `${window.innerHeight - r.top + 2}px`; list.style.maxHeight = `${Math.min(320, r.top - 12)}px`; }
+  else { list.style.bottom = ''; list.style.top = `${r.bottom + 2}px`; list.style.maxHeight = `${Math.min(320, below - 12)}px`; }
+}
+function closeCombo() { combo.list?.classList.add('hidden'); combo.input = null; combo.options = []; combo.active = -1; }
+function setActive(i) {
+  const items = [...combo.list.querySelectorAll('li.opt')];
+  if (!items.length) return;
+  combo.active = (i + items.length) % items.length;
+  items.forEach((el, k) => el.classList.toggle('on', k === combo.active));
+  items[combo.active].scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * 可搜尋的選擇欄。回傳 <input>（呼叫端可以照舊加減 class）。
+ * groups(query)：自訂選項分組 [{ title, rows }]（商品用：建議、這家廠商常進）；沒給就用一般搜尋。
+ * onCreate(text)：有給的話，清單最後會有「＋ 新建」，回傳新建的 id。
+ * afterPick()：選好之後要做的事（例如跳到下一個待確認的欄位）。
+ */
+function picker(kind, { value, onpick, disabled, className, placeholder = '輸入名稱或代號搜尋', groups, onCreate, createLabel = '新建', afterPick }) {
+  let current = byId(kind, value) ?? null;
+  const el = h('input', { value: current ? labelOf[kind](current) : '', disabled, class: className, placeholder, autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', enterkeyhint: 'search' });
+  let query = '';
+
+  function choose(row) {
+    current = row;
+    el.value = row ? labelOf[kind](row) : '';
+    el.classList.remove('bad');
+    closeCombo();
+    onpick(row?.id ?? null);
+    afterPick?.();
+  }
+  async function create() {
+    const text = query.trim();
+    closeCombo();
+    try {
+      const id = await onCreate(text);
+      if (id) choose(byId(kind, id));
+    } catch (e) { alert(e.message); }
+  }
+  function render() {
+    const list = comboList();
+    const sections = groups ? groups(query) : [{ rows: kind === 'products' ? searchProducts(query, state.masters.products ?? []) : searchRows(query, state.masters[kind] ?? [], { fields: SEARCH_FIELDS[kind] }) }];
+    const seen = new Set();
+    const nodes = [];
+    combo.options = [];
+    for (const sec of sections) {
+      const rows = sec.rows.filter((r) => r && !seen.has(r.id));
+      if (!rows.length) continue;
+      if (sec.title) nodes.push(h('li', { class: 'sec' }, sec.title));
+      for (const r of rows) {
+        seen.add(r.id);
+        const i = combo.options.length;
+        combo.options.push(() => choose(r));
+        nodes.push(h('li', { class: `opt${r.id === current?.id ? ' cur' : ''}`, role: 'option', onclick: () => combo.options[i]() },
+          h('span', {}, r.name), r.sku || r.code ? h('span', { class: 'code' }, r.sku || r.code) : null));
+      }
+    }
+    if (!combo.options.length) nodes.push(h('li', { class: 'sec' }, query ? '找不到符合的項目' : '輸入名稱或代號搜尋'));
+    if (onCreate) {
+      const i = combo.options.length;
+      combo.options.push(create);
+      nodes.push(h('li', { class: 'opt create', role: 'option', onclick: create }, `＋ ${createLabel}${query.trim() ? `「${query.trim()}」` : ''}`));
+    }
+    list.replaceChildren(...nodes);
+    combo.input = el;
+    list.classList.remove('hidden');
+    positionCombo();
+    setActive(0);
+  }
+  el.addEventListener('focus', () => { query = ''; el.select(); render(); });
+  el.addEventListener('click', () => { if (combo.input !== el) { query = ''; render(); } });
+  el.addEventListener('input', () => { query = el.value; render(); });
+  el.addEventListener('keydown', (e) => {
+    if (e.isComposing) return; // 注音選字中
+    if (combo.input !== el && ['ArrowDown', 'ArrowUp'].includes(e.key)) { query = ''; render(); e.preventDefault(); return; }
+    if (combo.input !== el) return;
+    if (e.key === 'ArrowDown') { setActive(combo.active + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { setActive(combo.active - 1); e.preventDefault(); }
+    else if (e.key === 'Enter') { e.preventDefault(); combo.options[combo.active]?.(); }
+    else if (e.key === 'Escape') { el.value = current ? labelOf[kind](current) : ''; closeCombo(); }
+  });
+  el.addEventListener('blur', () => {
+    if (combo.input === el) closeCombo();
     const text = el.value.trim();
-    if (!text) { el.classList.remove('bad'); onpick(null); return; }
-    const id = byLabel.get(text);
-    if (id) { el.classList.remove('bad'); onpick(id); } else el.classList.add('bad'); // 沒選到清單裡的項目：不改變原本的選擇
+    if (!text) { if (current) choose(null); return; }
+    if (current && text === labelOf[kind](current)) return;
+    // 打了字但沒選：完全相同的名稱就直接採用，否則還原，不默默改掉原本的選擇
+    const exact = (state.masters[kind] ?? []).filter((r) => r.active !== 0 && (labelOf[kind](r) === text || norm(r.name) === norm(text) || (r.sku && norm(r.sku) === norm(text))));
+    if (exact.length === 1) choose(exact[0]);
+    else { el.value = current ? labelOf[kind](current) : ''; }
   });
   return el;
+}
+
+// 在確認頁直接新建商品：先列出相似的既有商品，避免建出重複的
+function createProductDialog({ name = '', unit = '' } = {}) {
+  return new Promise((resolve) => {
+    const similar = name ? searchProducts(name, state.masters.products ?? [], { limit: 5 }) : [];
+    const f = { name, sku: '', unit, category: '' };
+    const msg = h('div', {});
+    const dlg = h('dialog', { class: 'dlg' });
+    const done = (id) => { dlg.close(); dlg.remove(); resolve(id); };
+    const fieldIn = (label, key, attrs = {}) => h('label', { class: 'field' }, label, h('input', { value: f[key], oninput: (e) => { f[key] = e.target.value; }, ...attrs }));
+    dlg.append(
+      h('h2', {}, '新建商品'),
+      similar.length ? h('div', { class: 'notice' }, '是不是其中一個？點了直接使用，不用新建：',
+        h('div', { class: 'chips' }, similar.map((p) => h('button', { class: 'btn small', type: 'button', onclick: () => done(p.id) }, labelOf.products(p))))) : null,
+      h('div', { class: 'grid' },
+        fieldIn('品名', 'name', { required: true, maxlength: 80 }),
+        fieldIn('品號（選填）', 'sku', { maxlength: 30 }),
+        fieldIn('單位（選填）', 'unit', { maxlength: 10 }),
+        h('label', { class: 'field' }, '分類（選填）', h('select', { onchange: (e) => { f.category = e.target.value; } }, h('option', { value: '' }, '不分類'), Object.entries(CATEGORIES).map(([v, t]) => h('option', { value: v }, t))))),
+      msg,
+      h('div', { class: 'actions plain' },
+        h('button', { class: 'btn', type: 'button', onclick: () => done(null) }, '取消'),
+        h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+          if (!f.name.trim()) { msg.replaceChildren(h('div', { class: 'notice err' }, '請填品名')); return; }
+          try {
+            const body = { name: f.name.trim(), unit: f.unit.trim() };
+            if (f.sku.trim()) body.sku = f.sku.trim();
+            if (f.category) body.category = f.category;
+            const { id, row } = await api('POST', '/api/products/quick', body);
+            state.masters.products = [...(state.masters.products ?? []), row];
+            done(id);
+          } catch (e) {
+            const exist = e.data?.existing;
+            msg.replaceChildren(h('div', { class: 'notice err' }, e.message, exist ? [' ', h('button', { class: 'btn small', type: 'button', onclick: () => done(exist.id) }, '改用這個商品')] : null));
+          }
+        } }, '建立並套用')));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+// 比對提示（人確認過的寫法、各廠商與客戶買賣過的商品）
+function usedSet(kind, partyId) {
+  const list = kind === 'purchase' ? state.hints.vendor_used : state.hints.customer_used;
+  const set = new Set(list.filter((u) => u.party_id === partyId).sort((a, b) => b.n - a.n).map((u) => u.product_id));
+  if (kind === 'purchase') for (const a of state.hints.vendor_aliases) if (a.vendor_id === partyId) set.add(a.product_id);
+  return set;
+}
+function suggestFor(kind, partyId, it) {
+  return suggestProduct(it.raw_name, {
+    products: state.masters.products ?? [], vendorId: kind === 'purchase' ? partyId : null,
+    vendorAliases: state.hints.vendor_aliases, storeAliases: state.hints.store_aliases, used: usedSet(kind, partyId), vendorSku: it.vendor_sku,
+  });
 }
 const companyName = (id) => state.me.companies.find((c) => c.id === id)?.name ?? '';
 const nameOf = (list, id) => (state.masters[list] ?? []).find((r) => r.id === id)?.name ?? '';
@@ -268,7 +422,7 @@ function uploadView() {
       const dup = out.filter((f) => f.duplicate).length;
       result.replaceChildren(
         h('p', {}, `收到 ${out.length - bad.length} 張，已列在下方並勾選。${dup ? `其中 ${dup} 張之前傳過（沿用原來那張）。` : ''}`),
-        bad.length ? h('div', { class: 'notice warn' }, bad.map((f) => `${f.name}：${f.error}`).join('；')) : null);
+        ...(bad.length ? [h('div', { class: 'notice warn' }, bad.map((f) => `${f.name}：${f.error}`).join('；'))] : []));
     } catch (e) { result.replaceChildren(h('div', { class: 'notice err' }, e.message)); }
   }
   input.addEventListener('change', () => { send([...input.files]); input.value = ''; });
@@ -386,8 +540,34 @@ async function docView(kind, id, query) {
   });
   function itemRow(it, index) {
     const cell = (cls, el) => h('td', { class: cls }, el);
-    const productSel = picker('products', { value: it.product_id, disabled: readonly, className: 'w-name', placeholder: '（未對應商品）', onpick: (id) => { it.product_id = id; delete it.flagsObj.product_id; productSel.classList.remove('flag'); } });
-    if (it.flagsObj.product_id && !readonly) productSel.classList.add('flag');
+    const partyId = () => (isPurchase ? form.vendor_id : form.customer_id);
+    const productSel = picker('products', {
+      value: it.product_id, disabled: readonly, className: 'w-name prod', placeholder: '打品名或品號搜尋',
+      // 沒打字時先列建議與這家廠商（客戶）買賣過的商品；打字就全部搜尋，常用的排前面
+      groups: (q) => {
+        const used = usedSet(kind, partyId());
+        const all = state.masters.products ?? [];
+        if (q.trim()) return [{ rows: searchProducts(q, all, { boost: used }) }];
+        const s = suggestFor(kind, partyId(), it);
+        return [
+          { title: '最可能的商品', rows: s.candidates.map((id) => byId('products', id)) },
+          { title: isPurchase ? '這家廠商進過的商品' : '這位客戶買過的商品', rows: [...used].slice(0, 40).map((id) => byId('products', id)) },
+        ];
+      },
+      onCreate: readonly ? null : () => createProductDialog({ name: it.raw_name, unit: it.unit }),
+      createLabel: '新建商品',
+      onpick: (id) => {
+        it.product_id = id;
+        if (id) {
+          delete it.flagsObj.product_id;
+          // 同一張單上相同寫法、還沒對應的行一起套用
+          for (const other of items) if (other !== it && !other.product_id && other.line_type === 'product' && norm(other.raw_name) && norm(other.raw_name) === norm(it.raw_name)) { other.product_id = id; delete other.flagsObj.product_id; }
+        } else it.flagsObj.product_id = true;
+      },
+      afterPick: () => { drawItems(); focusNextProduct(index); },
+    });
+    if (!readonly && it.line_type === 'product' && it.flagsObj.product_id) productSel.classList.add(it.product_id ? 'suggest' : 'flag');
+    productSel.dataset.row = String(index);
     const lineSel = h('select', { disabled: readonly }, Object.entries(LINES).map(([v, t]) => h('option', { value: v, selected: v === it.line_type }, t)));
     lineSel.addEventListener('change', () => { it.line_type = lineSel.value; });
     const cells = optionalCells(it);
@@ -399,7 +579,39 @@ async function docView(kind, id, query) {
       cell('w-num', input({ get: () => it.amount, set: (v) => { it.amount = toInt(v); }, flagKey: 'amount', flagStore: it.flagsObj, inputmode: 'decimal', class: 'num' })),
       cell('', readonly ? null : h('button', { class: 'btn small ghost', onclick: () => { items.splice(index, 1); drawItems(); } }, '刪除')));
   }
-  function drawItems() { itemsBody.replaceChildren(...items.map(itemRow)); recalc(); }
+  // 商品對應狀況：確定、建議（帶入了最可能的商品，仍需確認）、未對應
+  const matchInfo = h('div', { class: 'match-info' });
+  function drawMatchInfo() {
+    const rows = items.filter((i) => i.line_type === 'product');
+    const pending = rows.filter((i) => i.flagsObj.product_id);
+    const suggested = pending.filter((i) => i.product_id).length;
+    const missing = pending.length - suggested;
+    if (readonly || !rows.length) { matchInfo.replaceChildren(); return; }
+    matchInfo.replaceChildren(...[
+      h('span', { class: 'tag ok' }, `已對應 ${rows.length - pending.length}`),
+      suggested ? h('span', { class: 'tag sug' }, `建議 ${suggested}（請確認）`) : null,
+      missing ? h('span', { class: 'tag warn' }, `未對應 ${missing}`) : null,
+      suggested ? h('button', { class: 'btn small', onclick: () => { for (const i of items) if (i.product_id) delete i.flagsObj.product_id; drawItems(); } }, '建議都正確，全部採用') : null,
+      h('span', { class: 'muted' }, '確認入帳後，系統會記住單上寫法，下次自動帶入')].filter(Boolean));
+  }
+  function drawItems() { itemsBody.replaceChildren(...items.map(itemRow)); recalc(); drawMatchInfo(); }
+  function focusNextProduct(from) {
+    const inputs = [...itemsBody.querySelectorAll('input.prod')];
+    const next = inputs.find((el) => Number(el.dataset.row) > from && (el.classList.contains('flag') || el.classList.contains('suggest')))
+      ?? inputs.find((el) => el.classList.contains('flag') || el.classList.contains('suggest'));
+    next?.focus();
+  }
+  // 草稿打開時，對還沒對應的行補上建議（之前判讀的單，或之後才學到的寫法）
+  if (!readonly) {
+    const partyId = isPurchase ? form.vendor_id : form.customer_id;
+    for (const it of items) {
+      if (it.line_type !== 'product' || it.product_id || !norm(it.raw_name)) continue;
+      const s = suggestFor(kind, partyId, it);
+      if (!s.id) continue;
+      it.product_id = s.id;
+      if (s.sure) delete it.flagsObj.product_id; else it.flagsObj.product_id = true;
+    }
+  }
 
   // 左側：原始照片
   const viewer = h('div', { class: 'viewer' });
@@ -496,13 +708,13 @@ async function docView(kind, id, query) {
     return id;
   }
   async function finish(acknowledge = false) {
-    try { await save(); await api('POST', `${base}/${id}/confirm`, { acknowledge_duplicate: acknowledge }); location.hash = `#/${isPurchase ? 'purchases' : 'orders'}`; } catch (e) { showError(e); }
+    try { await save(); await api('POST', `${base}/${id}/confirm`, { acknowledge_duplicate: acknowledge }); state.hints = await api('GET', '/api/product-hints').catch(() => state.hints); location.hash = `#/${isPurchase ? 'purchases' : 'orders'}`; } catch (e) { showError(e); }
   }
   const anyFlag = () => Object.keys(flags).length || items.some((i) => Object.keys(i.flagsObj).length);
   const buttons = readonly
     ? [h('span', { class: 'tag ok' }, `已入帳 ${doc.confirmed_at?.slice(0, 16).replace('T', ' ')}（UTC）`), h('a', { class: 'btn', href: `#/${isPurchase ? 'purchases' : 'orders'}` }, '返回清單')]
     : [h('button', { class: 'btn', onclick: async () => { try { await save(); notice.replaceChildren(h('div', { class: 'notice' }, '草稿已儲存。')); } catch (e) { showError(e); } } }, '儲存草稿'),
-       h('button', { class: 'btn', onclick: () => { for (const k of Object.keys(flags)) delete flags[k]; items.forEach((i) => { i.flagsObj = {}; }); document.querySelectorAll('.flag').forEach((el) => el.classList.remove('flag')); } }, '這些都沒錯'),
+       h('button', { class: 'btn', onclick: () => { for (const k of Object.keys(flags)) delete flags[k]; items.forEach((i) => { i.flagsObj = {}; }); document.querySelectorAll('.flag').forEach((el) => el.classList.remove('flag')); drawItems(); } }, '這些都沒錯'),
        h('button', { class: 'btn primary', onclick: () => { if (anyFlag()) notice.replaceChildren(h('div', { class: 'notice warn' }, '還有標黃的欄位，請修正，或按「這些都沒錯」。')); else finish(); } }, '確認入帳')];
 
   function render() {
@@ -512,6 +724,7 @@ async function docView(kind, id, query) {
       !readonly && (form.note ?? '').startsWith('【判讀提醒】') ? h('div', { class: 'notice warn' }, 'AI 讀完這張單據，請對照左邊照片檢查標黃的欄位。', h('br'), form.note) : null,
       h('div', { class: 'grid' }, ...hdr),
       h('h2', {}, '品項'),
+      matchInfo,
       h('div', { style: 'overflow-x:auto' }, h('table', { class: 'items' }, h('thead', {}, h('tr', {}, head.map((t) => h('th', {}, t)))), itemsBody)),
       readonly ? null : h('p', {}, h('button', { class: 'btn small', onclick: () => { items.push({ line_type: 'product', raw_name: '', flagsObj: {} }); drawItems(); } }, '新增一行')),
       h('p', {}, '合計（元）：', totalEl, h('span', { class: 'muted' }, '　由程式加總，金額留空的行不計入')),

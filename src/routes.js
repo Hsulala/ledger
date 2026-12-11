@@ -10,7 +10,7 @@ import { MASTER_KINDS, checkReferences, parseDocument, parseFileIds, parseMaster
 import { loadItemColumns, saveItemColumns } from './item-columns.js';
 import { KINDS, confirmDocument, createDocument, findDuplicates, getDocument, listDocuments, moveDraftToCompany, updateDocument } from './db/documents.js';
 import { checkLink, readFile, signLink, uploadFiles } from './files.js';
-import { learnAliases } from './db/ai.js';
+import { learnAliases, productHints } from './db/ai.js';
 import { overview } from './db/overview.js';
 import { insertMaster, splitByExisting } from './db/import.js';
 import { setOpening } from './db/statements.js';
@@ -317,6 +317,21 @@ add('PUT', '/api/master/:kind/:id', 'owner', async (ctx) => {
   if (!(await s.update(cfg.table, ctx.params.id, data))) throw new HttpError(404, '找不到');
   return { ok: true };
 });
+// 確認頁用：比對提示（人確認過的寫法、各廠商與客戶買賣過的商品）
+add('GET', '/api/product-hints', 'store', async (ctx) => productHints(ctx.db.scope(ctx.auth.store.id)));
+
+// 在單據確認頁直接新建商品（遇到新品時不必離開頁面）。店家使用者都可以建，並記錄稽核
+add('POST', '/api/products/quick', 'store', async (ctx) => {
+  const s = ctx.db.scope(ctx.auth.store.id);
+  const data = parseMaster('products', await readJson(ctx.request), { partial: false });
+  if (data.sku) {
+    const same = await s.list('products', { where: { sku: data.sku }, limit: 1 });
+    if (same.length) throw new HttpError(409, `品號 ${data.sku} 已經有商品「${same[0].name}」`, { fields: { sku: '品號重複' }, existing: same[0] });
+  }
+  const id = await s.create('products', { ...data, created_at: nowIso() });
+  await ctx.db.system.audit(ctx.auth.store.id, { actorKind: 'user', userId: ctx.auth.user.id, action: 'product.quick_create', entity: 'product', entityId: id, detail: { name: data.name, sku: data.sku ?? null } });
+  return json({ id, row: await s.get('products', id) }, 201);
+});
 async function checkMasterRefs(s, kind, data) {
   if (kind !== 'aliases') return;
   if (data.vendor_id && !(await s.get('vendors', data.vendor_id))) throw new HttpError(400, '找不到這家廠商', { fields: { vendor_id: '找不到這家廠商' } });
@@ -511,7 +526,7 @@ for (const kind of Object.keys(KINDS)) {
     const duplicates = await findDuplicates(s, kind, doc, doc.id);
     if (duplicates.length && body.acknowledge_duplicate !== true) throw new HttpError(409, '已有相同單號的單據，請確認是否重複', { duplicates });
     if (!(await confirmDocument(s, kind, doc.id, ctx.auth.user.id))) throw new HttpError(409, '這張單據已經確認入帳');
-    if (kind === 'purchase') await learnAliases(s, doc.vendor_id, doc.items).catch(() => {});
+    await learnAliases(s, kind === 'purchase' ? doc.vendor_id : null, doc.items).catch(() => {});
     return { ok: true };
   });
 }
