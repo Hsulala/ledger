@@ -5,7 +5,9 @@ import { HttpError, nowIso, uuid } from '../util.js';
 import { createDocument } from '../db/documents.js';
 import { countRecognitions, moveFilesToCompany, recordExtraction } from '../db/ai.js';
 import { callModel, MAX_IMAGE_BYTES, PROMPT_VERSION } from './extract.js';
-import { matchParty, matchProduct, parseDateText, toInt, toPriceX100 } from './normalize.js';
+import { matchParty, parseDateText, toInt, toPriceX100 } from './normalize.js';
+import { suggestProduct } from '../../public/match.js';
+import { productHints } from '../db/ai.js';
 
 export const DEFAULT_MONTHLY_LIMIT = 300; // 每家店每月判讀份數（一份可含多頁）；可在後台調整
 export const SETTING_LIMIT = 'ai_monthly_limit';
@@ -85,9 +87,9 @@ async function buildFromExtraction({ scope, db, store, userId, extractionId, out
   }
 
   const warnings = [];
-  const [vendors, customers, products, aliases, companies] = await Promise.all([
-    scope.list('vendors', { limit: 1000 }), scope.list('customers', { limit: 1000 }),
-    scope.list('products', { limit: 5000 }), scope.list('vendor_item_aliases', { limit: 5000 }),
+  const [vendors, customers, products, hints, companies] = await Promise.all([
+    scope.listAll('vendors'), scope.listAll('customers'),
+    scope.listAll('products'), productHints(scope),
     sys.list('companies', { limit: 100 }),
   ]);
 
@@ -154,8 +156,11 @@ async function buildFromExtraction({ scope, db, store, userId, extractionId, out
       if (qty.value !== null && price.value !== null && amount.value !== null && Math.abs((qty.value * price.value) / 100 - amount.value) > 1) { itemFlags.amount = true; itemFlags.unit_price_x100 = true; }
     }
     if (row.line_type === 'product') {
-      row.product_id = matchProduct({ name: row.raw_name }, { vendorId: partyId, aliases, products });
-      if (!row.product_id) itemFlags.product_id = true;
+      // 確定的（人確認過的寫法、品號或品名相同）直接帶入；不確定的帶入最可能的商品當建議，但仍標黃讓人確認
+      const used = new Set((kind === 'purchase' ? hints.vendor_used : hints.customer_used).filter((u) => u.party_id === partyId).map((u) => u.product_id));
+      const hit = suggestProduct(row.raw_name, { products, vendorId: kind === 'purchase' ? partyId : null, vendorAliases: hints.vendor_aliases, storeAliases: hints.store_aliases, used, vendorSku: row.vendor_sku });
+      row.product_id = hit.id;
+      if (!hit.sure) itemFlags.product_id = true;
     }
     if (!row.raw_name) itemFlags.raw_name = true;
     row.flags = JSON.stringify(itemFlags);

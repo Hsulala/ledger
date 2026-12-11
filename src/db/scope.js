@@ -7,7 +7,7 @@ import { uuid } from '../util.js';
 
 // 值 'co' 表示該表有 company_id；0 表示只有 store_id
 const TABLES = {
-  companies: 0, vendors: 0, vendor_formats: 0, products: 0, vendor_item_aliases: 0, vendor_prices: 0, customers: 0,
+  companies: 0, vendors: 0, vendor_formats: 0, products: 0, vendor_item_aliases: 0, product_aliases: 0, vendor_prices: 0, customers: 0,
   source_files: 'co', extractions: 0,
   purchases: 'co', purchase_items: 0, orders: 'co', order_items: 0,
   returns: 'co', daily_notes: 'co', vendor_payments: 'co', vendor_statements: 'co', statement_lines: 0, statement_diffs: 0,
@@ -75,6 +75,16 @@ export function createScope(d1, { storeId, companyId = null }) {
       const offset = Math.max(Number(opts.offset) || 0, 0);
       const { results } = await prep(`SELECT * FROM ${t} WHERE ${sql} ${orderSql(opts.order)} LIMIT ${limit} OFFSET ${offset}`, params).all();
       return results;
+    },
+    // 分頁讀完整份（單次最多 500 筆；主檔上千筆時用這個，最多 max 筆）
+    async listAll(t, opts = {}, max = 20000) {
+      const rows = [];
+      for (let offset = 0; offset < max; offset += 500) {
+        const page = await this.list(t, { ...opts, limit: 500, offset });
+        rows.push(...page);
+        if (page.length < 500) break;
+      }
+      return rows;
     },
     async count(t, opts = {}) {
       known(t);

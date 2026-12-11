@@ -42,6 +42,10 @@ await s.create('vendors', { name: '宏海', category: 'bedding', created_at: t }
 const p1 = await s.create('products', { sku: 'CF-01', name: '辣鳳爪', unit: '箱', pack_per_case: 30, category: 'chicken_feet', created_at: t });
 await s.create('products', { sku: 'CF-02', name: '原味鳳爪', unit: '箱', pack_per_case: 30, category: 'chicken_feet', created_at: t });
 await s.create('customers', { code: 'A001', name: '瑞哥古亭店', created_at: t });
+// 寢具範例（品名相近、只差尺寸，用來試搜尋與建議）
+for (const [n, size, code] of [['60支天絲兩用被組', '雙人', 5], ['60支天絲兩用被組', '加大', 6], ['60支天絲兩用被組', '特大', 7], ['40支天絲床包組', '雙人', 5], ['40支天絲床包組', '加大', 6], ['舒柔棉枕頭套', '一對', 1], ['羽絲絨枕', '一入', 1]]) {
+  for (const brand of ['DY', 'LM', 'TX']) await s.create('products', { sku: `${n.slice(0, 2)}${n.length}-${code}-${brand}`, name: `${n}（${size}）-${brand}`, unit: '組', category: 'bedding', created_at: t });
+}
 void c1; void v1; void p1;
 
 // 本機預覽用的假 AI：不連外網，回傳一份固定的範例判讀結果（正式站不會有這段）
@@ -54,6 +58,8 @@ env.FETCH_IMPL = async () => Response.json({
     items: [
       { name: '辣鳳爪', cases: 36, packs: 1080, unit: '箱', unit_price: 114, amount: 34200 },
       { name: '原味鴨舌', packs: 12500, unit: '支', amount: 6250, uncertain_fields: ['unit_price'] },
+      { name: '60天絲被 加大 LM', packs: 2, unit: '組', unit_price: 2380, amount: 4760 },
+      { name: '舒柔棉枕套', packs: 4, unit: '對', unit_price: 350, amount: 1400 },
       { name: '運費', line_type: 'freight', amount: 300 },
     ],
     uncertain_fields: ['doc_no'], handwritten_notes: ['33250+1663'],

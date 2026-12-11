@@ -140,3 +140,24 @@ input.bad { border-color: #c0392b; background: #fdecea; }
 .pcard .pname { font-size: 12px; word-break: break-all; }
 .pcard input[type=checkbox] { position: absolute; top: 12px; left: 12px; width: 18px; height: 18px; }
 td.w-spec input { min-width: 110px; }
+
+/* 可搜尋選單（浮在頁面上，不會被表格捲動切掉） */
+.combo-list { position: fixed; z-index: 50; margin: 0; padding: 4px 0; list-style: none; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(31, 41, 51, .14); overflow-y: auto; }
+.combo-list li { padding: 7px 12px; }
+.combo-list li.sec { font-size: 12px; color: var(--muted); padding: 8px 12px 3px; cursor: default; }
+.combo-list li.opt { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }
+.combo-list li.opt .code { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.combo-list li.opt.on { background: var(--accent-soft); }
+.combo-list li.opt.cur span:first-child { font-weight: 600; }
+.combo-list li.opt.create { color: var(--accent); border-top: 1px solid var(--line); margin-top: 4px; }
+/* 帶入的是建議（最可能的商品），還沒有人確認 */
+input.suggest { background: #fff9dc; border-style: dashed; border-color: #d4b106; }
+.tag.sug { background: #fff9dc; color: #6a5a00; border: 1px dashed #d4b106; }
+.match-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 10px; font-size: 13px; }
+.items input.prod { min-width: 220px; }
+dialog.dlg { border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; width: min(560px, calc(100vw - 24px)); }
+dialog.dlg::backdrop { background: rgba(31, 41, 51, .35); }
+dialog.dlg h2 { margin-top: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.actions.plain { position: static; border-top: 0; padding-bottom: 0; }
+@media (max-width: 700px) { .combo-list li { padding: 10px 12px; } input, select, textarea { font-size: 16px; } }
